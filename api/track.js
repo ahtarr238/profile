@@ -4,7 +4,7 @@
 // Abuse: only same-site requests, bots ignored, at most 20 hits a minute per visitor.
 import { pipeline, redisReady } from './_redis.js'
 import { body, realVisitor, visitorId } from './_visitor.js'
-import { EVENTS, ITEM_EVENTS, ITEM_ID, KEEP_SECONDS, MAX_ITEMS, dayKey, k } from './_stats.js'
+import { CAMPAIGN, EVENTS, EVENT_STEP, ITEM_EVENTS, ITEM_ID, KEEP_SECONDS, MAX_CAMPAIGNS, MAX_ITEMS, SECTIONS, dayKey, k } from './_stats.js'
 
 const device = (ua) => (/ipad|tablet/i.test(ua) ? 'tablet' : /mobi|android|iphone/i.test(ua) ? 'mobile' : 'desktop')
 
@@ -35,21 +35,27 @@ export default async function handler(req, res) {
   const data = body(req)
   const isView = data.t === 'pageview'
   const event = !isView && EVENTS.includes(data.e) ? data.e : null
-  if (!isView && !event) return done()
+  // a section scrolled into view: only feeds the funnel, not the clicks list
+  const section = !isView && data.e === 'section_view' && SECTIONS.includes(data.i) ? data.i : null
+  if (!isView && !event && !section) return done()
+  const step = isView ? 'visit' : section ? `saw:${section}` : EVENT_STEP[event] || null
   const item = event && ITEM_EVENTS.includes(event) && ITEM_ID.test(String(data.i || '')) ? `${event}:${data.i}` : null
+  const campaign = isView && CAMPAIGN.test(String(data.c || '')) ? data.c : null
 
   const day = dayKey()
   const visitor = visitorId(req, day)
 
   try {
     const minute = Math.floor(Date.now() / 60000)
-    const [hits, , itemCount, itemKnown] = await pipeline([
+    // room for this item or tag today? (one already counted always is)
+    const room = item ? [k.items(day), item] : campaign ? [k.campaigns(day), campaign] : null
+    const [hits, , roomCount, roomKnown] = await pipeline([
       ['INCR', `rl:${visitor}:${minute}`],
       ['EXPIRE', `rl:${visitor}:${minute}`, 120],
-      // room for this item today? (an id already counted always is)
-      ...(item ? [['HLEN', k.items(day)], ['HEXISTS', k.items(day), item]] : []),
+      ...(room ? [['HLEN', room[0]], ['HEXISTS', room[0], room[1]]] : []),
     ])
     if (hits > 20) return done()
+    const fits = (max) => Number(roomKnown) === 1 || Number(roomCount) < max
 
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase()
     const country = /^[A-Z]{2}$/.test(req.headers['x-vercel-ip-country'] || '') ? req.headers['x-vercel-ip-country'] : '??'
@@ -62,17 +68,26 @@ export default async function handler(req, res) {
           ['HINCRBY', k.devices(day), device(ua), 1],
           ['INCR', k.total],
           ...[k.views(day), k.visitors(day), k.refs(day), k.countries(day), k.devices(day)].map((key) => ['EXPIRE', key, KEEP_SECONDS]),
-        ]
-      : [
-          ['HINCRBY', k.events(day), event, 1],
-          ['EXPIRE', k.events(day), KEEP_SECONDS],
-          ...(item && (Number(itemKnown) === 1 || Number(itemCount) < MAX_ITEMS)
+          ...(campaign && fits(MAX_CAMPAIGNS)
             ? [
-                ['HINCRBY', k.items(day), item, 1],
-                ['EXPIRE', k.items(day), KEEP_SECONDS],
+                ['HINCRBY', k.campaigns(day), campaign, 1],
+                ['EXPIRE', k.campaigns(day), KEEP_SECONDS],
               ]
             : []),
         ]
+      : event
+        ? [
+            ['HINCRBY', k.events(day), event, 1],
+            ['EXPIRE', k.events(day), KEEP_SECONDS],
+            ...(item && fits(MAX_ITEMS)
+              ? [
+                  ['HINCRBY', k.items(day), item, 1],
+                  ['EXPIRE', k.items(day), KEEP_SECONDS],
+                ]
+              : []),
+          ]
+        : []
+    if (step) cmds.push(['PFADD', k.step(step, day), visitor], ['EXPIRE', k.step(step, day), KEEP_SECONDS])
     await pipeline(cmds)
   } catch {
     // stats must never break the site; a lost hit is fine

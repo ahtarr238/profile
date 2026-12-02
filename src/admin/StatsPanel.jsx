@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Eye, MessageCircle, ThumbsUp, Users } from 'lucide-react'
+import { ArrowDown, Eye, MessageCircle, ThumbsUp, Users } from 'lucide-react'
 import { friendly } from './errors'
 import SpeedCard from './SpeedCard'
 import { FeaturedIcon, Notice } from './ui'
@@ -9,6 +9,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/admin/components/ui/toggle-group
 import { cn } from '@/admin/lib/utils'
 
 const nf = new Intl.NumberFormat('en-US')
+const SITE = window.location.origin // for the example tagged link
 const shortDate = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const longDate = (iso) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
@@ -271,12 +272,13 @@ function TrafficChart({ series }) {
 }
 
 /** Untitled UI's progress list: a name, its count and share, and a thin bar under it. */
-function Ranked({ title, rows, label = (x) => x, empty = 'No data yet' }) {
+function Ranked({ title, note, rows, label = (x) => x, empty = 'No data yet' }) {
   const total = rows.reduce((s, r) => s + r[1], 0)
   const max = Math.max(1, ...rows.map((r) => r[1]))
   return (
     <section className={cn(card, 'p-4 md:p-6')}>
       <h3 className="text-lg font-semibold text-ut-900">{title}</h3>
+      {note && <p className="mt-0.5 text-sm leading-6 text-ut-600">{note}</p>}
       {rows.length === 0 ? (
         <p className="mt-4 text-sm text-ut-600">{empty}</p>
       ) : (
@@ -332,6 +334,99 @@ function Devices({ devices }) {
               </li>
             ))}
           </ul>
+        </>
+      )}
+    </section>
+  )
+}
+
+const pct = (n, of) => (of > 0 ? Math.min(100, Math.round((n / of) * 100)) : 0)
+const STEPS_SINCE = 'Counting starts from this update, so give it a few days.'
+
+/** Visit → opened a project → reached out: what share of visitors gets to each step. */
+function Funnel({ steps }) {
+  const visits = steps.visit || 0
+  const rows = [
+    { key: 'visit', label: 'Visited the site', n: visits },
+    { key: 'opened_project', label: 'Opened a project', n: steps.opened_project || 0 },
+    { key: 'reached_out', label: 'Reached out (WhatsApp or email)', n: steps.reached_out || 0 },
+  ]
+  return (
+    <section className={cn(card, 'p-4 md:p-6')}>
+      <h3 className="text-lg font-semibold text-ut-900">From visit to message</h3>
+      <p className="mt-0.5 text-sm text-ut-600">Share of visitors who got to each step.</p>
+      {visits === 0 ? (
+        <p className="mt-4 text-sm text-ut-600">{STEPS_SINCE}</p>
+      ) : (
+        <ol className="mt-5 grid gap-2">
+          {rows.map((r, i) => (
+            <li key={r.key}>
+              {i > 0 && (
+                <p className="mb-2 flex items-center gap-1.5 pl-1 text-xs text-ut-500">
+                  <ArrowDown className="size-3.5" aria-hidden="true" />
+                  {pct(r.n, rows[i - 1].n)}% of the step above
+                </p>
+              )}
+              <div className="flex items-baseline justify-between gap-3 text-sm">
+                <span className="min-w-0 truncate font-medium text-ut-700">{r.label}</span>
+                <span className="shrink-0 text-ut-600 tabular-nums">
+                  {nf.format(r.n)}
+                  <span className="ml-2 inline-block w-10 text-right font-medium text-ut-900">{pct(r.n, visits)}%</span>
+                </span>
+              </div>
+              <div className="mt-2 h-3 overflow-hidden rounded-full bg-ut-100" aria-hidden="true">
+                <div className="h-full rounded-full bg-data" style={{ width: `${Math.max(pct(r.n, visits), r.n > 0 ? 1 : 0)}%` }} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  )
+}
+
+const SECTION_LABEL = { about: 'About', projects: 'Projects', certificates: 'Certificates', 'drop-by': 'Drop by', contact: 'Contact' }
+
+/** How far down the page visitors scroll: the share that reached each section, in page order. */
+function Reach({ steps }) {
+  const visits = steps.visit || 0
+  const rows = Object.keys(SECTION_LABEL).map((id) => ({ id, n: steps[`saw:${id}`] || 0 }))
+  // the biggest fall between two neighbouring sections: where people give up
+  let drop = null
+  rows.forEach((r, i) => {
+    const before = i === 0 ? visits : rows[i - 1].n
+    const lost = pct(before, visits) - pct(r.n, visits)
+    if (lost > 0 && (!drop || lost > drop.lost)) drop = { id: r.id, lost }
+  })
+  return (
+    <section className={cn(card, 'p-4 md:p-6')}>
+      <h3 className="text-lg font-semibold text-ut-900">How far they scroll</h3>
+      <p className="mt-0.5 text-sm text-ut-600">Share of visitors who reached each section.</p>
+      {visits === 0 ? (
+        <p className="mt-4 text-sm text-ut-600">{STEPS_SINCE}</p>
+      ) : (
+        <>
+          <ol className="mt-5 grid gap-4">
+            {rows.map((r) => (
+              <li key={r.id} className="text-sm">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 truncate font-medium text-ut-700">{SECTION_LABEL[r.id]}</span>
+                  <span className="shrink-0 text-ut-600 tabular-nums">
+                    {nf.format(r.n)}
+                    <span className="ml-2 inline-block w-10 text-right font-medium text-ut-900">{pct(r.n, visits)}%</span>
+                  </span>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-ut-100" aria-hidden="true">
+                  <div className="h-full rounded-full bg-data" style={{ width: `${pct(r.n, visits)}%` }} />
+                </div>
+              </li>
+            ))}
+          </ol>
+          {drop && (
+            <p className="mt-5 border-t border-ut-200 pt-4 text-sm text-ut-600">
+              Biggest drop: <b className="font-semibold text-ut-900">{drop.lost}%</b> of visitors stop before <b className="font-semibold text-ut-900">{SECTION_LABEL[drop.id]}</b>.
+            </p>
+          )}
         </>
       )}
     </section>
@@ -445,6 +540,13 @@ export default function StatsPanel({ token, catalog }) {
 
         <TrafficChart series={data.series} />
 
+        {data.steps && (
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Funnel steps={data.steps} />
+            <Reach steps={data.steps} />
+          </div>
+        )}
+
         <SpeedCard speed={data.speed} />
 
         {catalog && (
@@ -463,6 +565,17 @@ export default function StatsPanel({ token, catalog }) {
 
         <div className="grid gap-6 lg:grid-cols-2">
           <Ranked title="Where they came from" rows={data.referrers} label={(r) => (r === 'direct' ? 'Direct or unknown' : r)} />
+          <Ranked
+            title="Your links"
+            note={
+              <>
+                Page views from links you tagged. Add <code className="rounded bg-ut-100 px-1 text-ut-700">?src=</code> and a name, e.g.{' '}
+                <code className="rounded bg-ut-100 px-1 text-ut-700">{SITE}/?src=ig-bio</code> for the Instagram bio.
+              </>
+            }
+            rows={data.campaigns || []}
+            empty="No tagged link opened in this range yet."
+          />
           <Ranked title="Countries" rows={data.countries} label={countryName} />
           <Devices devices={data.devices} />
           <Ranked
